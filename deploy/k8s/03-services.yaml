@@ -17,6 +17,8 @@ spec:
     metadata:
       labels: { app: gateway, tier: gateway }
     spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -28,6 +30,13 @@ spec:
         - name: gateway
           image: educloud/gateway:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           env:
             - name: PORT
               value: "8080"
@@ -119,6 +128,8 @@ spec:
     metadata:
       labels: { app: auth }
     spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -130,6 +141,13 @@ spec:
         - name: auth
           image: educloud/auth:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           env:
             - name: PORT
               value: "8081"
@@ -202,6 +220,8 @@ spec:
     metadata:
       labels: { app: resource }
     spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -213,6 +233,13 @@ spec:
         - name: resource
           image: educloud/resource:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           env:
             - name: PORT
               value: "8082"
@@ -285,6 +312,8 @@ spec:
     metadata:
       labels: { app: search }
     spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -296,6 +325,13 @@ spec:
         - name: search
           image: educloud/search:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           env:
             - name: PORT
               value: "8083"
@@ -368,6 +404,8 @@ spec:
     metadata:
       labels: { app: notification }
     spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -379,6 +417,13 @@ spec:
         - name: notification
           image: educloud/notification:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           env:
             - name: PORT
               value: "8084"

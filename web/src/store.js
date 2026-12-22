@@ -19,6 +19,15 @@ export const useAuthStore = defineStore('auth', {
       localStorage.setItem('educloud_token', token)
       localStorage.setItem('educloud_user', JSON.stringify(user))
     },
+    // 修改密码后旧 token 立即失效，后端会返回新 token：只替换 token，保持当前会话
+    setToken(token) {
+      this.token = token
+      localStorage.setItem('educloud_token', token)
+    },
+    setUser(user) {
+      this.user = user
+      localStorage.setItem('educloud_user', JSON.stringify(user))
+    },
     logout() {
       this.token = ''
       this.user = null

@@ -20,7 +20,12 @@ export const options = {
       maxVUs: Math.max(30, RATE),
     },
   },
-  thresholds: { http_req_failed: ['rate<0.05'] },
+  thresholds: {
+    http_req_failed: ['rate<0.01'],
+    // 写路径经过 MySQL 事务与账号状态缓存，P95 阈值放宽于读基线（实测约 10~40ms）
+    http_req_duration: ['p(95)<150'],
+  },
+  summaryTrendStats: ['min', 'avg', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
 }
 
 export function setup() {

@@ -5,12 +5,12 @@ flowchart LR
 
   subgraph ACC["接入层"]
     Web["web（Nginx）<br/>静态资源 + /api 反向代理"]
-    GW["gateway<br/>前缀路由 · JWT 校验 · 分布式限流（Redis，回退本地）"]
+    GW["gateway<br/>前缀路由 · JWT 校验 · 两级限流（全站 200/s + 登录 10/分）<br/>访问日志 · TraceId · 健康聚合"]
   end
 
   subgraph SVC["微服务（REST / JSON，K8s Service 发现）"]
-    Auth["auth :8081"]
-    Res["resource :8082"]
+    Auth["auth :8081<br/>注册登录 · 改密/改资料"]
+    Res["resource :8082<br/>资源/审核/上传下载/预览"]
     Search["search :8083"]
     Noti["notification :8084"]
   end
@@ -30,6 +30,7 @@ flowchart LR
   GW -->|"/api/v1/resources/**<br/>/api/v1/my/**<br/>/api/v1/admin/resources/**<br/>/api/v1/admin/stats · audits"| Res
   GW -->|"/api/v1/search/**"| Search
   GW -->|"/api/v1/notifications/**"| Noti
+  GW -.->|"健康聚合 /health/services 探测"| Auth & Res & Search & Noti
 
   Auth --> MySQL
   Res --> MySQL
@@ -37,7 +38,7 @@ flowchart LR
   Noti --> MySQL
   GW -->|"INCR 限流计数"| Redis
   Search -->|"分面/热门缓存"| Redis
-  Auth -->|"账号状态刷新"| Redis
+  Auth -->|"账号状态刷新 / 改密失效"| Redis
   Res -.->|"主动失效检索缓存"| Redis
   Auth & Res & Search & Noti -.->|"账号状态缓存"| Redis
   Res -->|"共享对象存储"| Minio

@@ -3,6 +3,8 @@
 FROM harbor.dev.lan/os/busybox:latest
 
 COPY deploy/artifacts/nats-server /usr/bin/nats-server
+# 非 root 运行（nobody 65534），NATS 不需要写文件系统
+USER 65534:65534
 EXPOSE 4222 8222
 ENTRYPOINT ["/usr/bin/nats-server"]
 CMD ["-p", "4222", "-m", "8222"]

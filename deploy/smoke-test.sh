@@ -24,6 +24,7 @@ check() { # check <描述> <实际> <期望子串>
 # 退出时清理本次冒烟创建的资源与账号及 MinIO 对象，避免残留（KEEP_SMOKE_DATA=1 可保留排查）
 # 清理逻辑 best-effort：非 compose 环境（如 k3s）下 docker exec 失败会被忽略，资源仍通过 API 删除
 RESOURCE_ID=""
+RESOURCE_ID2=""
 OBJECT_KEY=""
 TEACHER_TOKEN=""
 TEACHER_ID=""
@@ -31,12 +32,14 @@ ADMIN_TOKEN=""
 STU_ID=""
 cleanup() {
   if [ "${KEEP_SMOKE_DATA:-0}" = "1" ]; then return; fi
-  if [ -n "$RESOURCE_ID" ] && [ -n "$TEACHER_TOKEN" ]; then
-    curl -s -o /dev/null -X DELETE "$GATEWAY/api/v1/resources/$RESOURCE_ID" -H "Authorization: Bearer $TEACHER_TOKEN" || true
-    # 删除接口保留审核日志审计线索，冒烟测试自身的审核记录用 SQL 清理
-    docker exec educloud-mysql mysql -uroot -peducloud123 educloud \
-      -e "DELETE FROM audit_logs WHERE resource_id=$RESOURCE_ID;" >/dev/null 2>&1 || true
-  fi
+  for rid in "$RESOURCE_ID" "$RESOURCE_ID2"; do
+    if [ -n "$rid" ] && [ -n "$TEACHER_TOKEN" ]; then
+      curl -s -o /dev/null -X DELETE "$GATEWAY/api/v1/resources/$rid" -H "Authorization: Bearer $TEACHER_TOKEN" || true
+      # 删除接口保留审核日志审计线索，冒烟测试自身的审核记录用 SQL 清理
+      docker exec educloud-mysql mysql -uroot -peducloud123 educloud \
+        -e "DELETE FROM audit_logs WHERE resource_id=$rid;" >/dev/null 2>&1 || true
+    fi
+  done
   if [ -n "$STU_ID" ] && [ -n "$ADMIN_TOKEN" ]; then
     # 没有删除用户接口：通过 SQL 清理（compose 环境），失败忽略
     docker exec educloud-mysql mysql -uroot -peducloud123 educloud \
@@ -46,6 +49,14 @@ cleanup() {
     docker exec educloud-mysql mysql -uroot -peducloud123 educloud \
       -e "DELETE FROM notifications WHERE user_id=$TEACHER_ID; DELETE FROM users WHERE id=$TEACHER_ID AND username='$TEACHER';" >/dev/null 2>&1 || true
   fi
+  # 清理 Redis：账号状态缓存（避免已删用户的键残留）与登录/注册限流计数（避免影响后续冒烟）
+  redis_args=()
+  [ -n "$STU_ID" ] && redis_args+=("user:state:$STU_ID")
+  [ -n "$TEACHER_ID" ] && redis_args+=("user:state:$TEACHER_ID")
+  if [ ${#redis_args[@]} -gt 0 ]; then
+    docker exec educloud-redis redis-cli DEL "${redis_args[@]}" >/dev/null 2>&1 || true
+  fi
+  docker exec educloud-redis sh -c "redis-cli --scan --pattern 'rl:auth:*' | xargs -r redis-cli DEL" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -221,6 +232,83 @@ R=$(curl -s -o /dev/null -w "%{http_code}" -X PUT "$GATEWAY/api/v1/admin/users/a
   -H 'Content-Type: application/json' -d '{"status":"active"}')
 check "非法用户 :id 返回 400" "$R" "400"
 
+echo "== 12.2 账号自助：修改资料 / 修改密码 =="
+R=$(curl -s -X PUT "$GATEWAY/api/v1/auth/profile" -H "Authorization: Bearer $TEACHER_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"nickname":"张老师（已更新）","school":"示范大学附属中学"}')
+check "修改个人资料" "$R" '张老师（已更新）'
+R=$(curl -s "$GATEWAY/api/v1/auth/me" -H "Authorization: Bearer $TEACHER_TOKEN")
+check "/me 返回更新后的昵称与学校" "$R" '示范大学附属中学'
+R=$(curl -s -X PUT "$GATEWAY/api/v1/auth/profile" -H "Authorization: Bearer $TEACHER_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"nickname":"   "}')
+check "空白昵称被拒" "$R" "昵称不能为空"
+
+R=$(curl -s -X PUT "$GATEWAY/api/v1/auth/password" -H "Authorization: Bearer $TEACHER_TOKEN" \
+  -H 'Content-Type: application/json' -d "{\"old_password\":\"wrong-pass\",\"new_password\":\"newpass123\"}")
+check "旧密码错误被拒" "$R" "旧密码不正确"
+R=$(curl -s -X PUT "$GATEWAY/api/v1/auth/password" -H "Authorization: Bearer $TEACHER_TOKEN" \
+  -H 'Content-Type: application/json' -d "{\"old_password\":\"$PASSWORD\",\"new_password\":\"$PASSWORD\"}")
+check "新旧密码相同被拒" "$R" "新密码不能与旧密码相同"
+R=$(curl -s -X PUT "$GATEWAY/api/v1/auth/password" -H "Authorization: Bearer $TEACHER_TOKEN" \
+  -H 'Content-Type: application/json' -d "{\"old_password\":\"$PASSWORD\",\"new_password\":\"newpass123\"}")
+check "修改密码成功并返回新 token" "$R" '"token"'
+OLD_TEACHER_TOKEN="$TEACHER_TOKEN"
+TEACHER_TOKEN=$(echo "$R" | jq -r '.data.token')
+PASSWORD="newpass123"
+R=$(curl -s -o /dev/null -w "%{http_code}" "$GATEWAY/api/v1/auth/me" -H "Authorization: Bearer $OLD_TEACHER_TOKEN")
+check "改密后旧 token 立即失效（401）" "$R" "401"
+R=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$GATEWAY/api/v1/auth/login" -H 'Content-Type: application/json' \
+  -d "{\"username\":\"$TEACHER\",\"password\":\"pass123456\"}")
+check "旧密码登录被拒（401）" "$R" "401"
+R=$(curl -s "$GATEWAY/api/v1/auth/me" -H "Authorization: Bearer $TEACHER_TOKEN")
+check "新 token 可用" "$R" "\"username\":\"$TEACHER\""
+# 改回原密码，验证旧 token 失效后再次改密仍可用新 token 完成
+R=$(curl -s -X PUT "$GATEWAY/api/v1/auth/password" -H "Authorization: Bearer $TEACHER_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"old_password":"newpass123","new_password":"pass123456"}')
+check "改回原密码成功" "$R" '"token"'
+TEACHER_TOKEN=$(echo "$R" | jq -r '.data.token')
+PASSWORD="pass123456"
+
+echo "== 12.3 在线预览（预签名内联展示） =="
+R=$(curl -s "$GATEWAY/api/v1/resources/$RESOURCE_ID/preview-url")
+check "匿名获取已通过资源的预览地址" "$R" '"preview_url"'
+PREVIEW_URL=$(echo "$R" | jq -r '.data.preview_url')
+check "预览地址为 inline + PDF MIME" "$PREVIEW_URL" 'response-content-disposition=inline'
+check "预览地址带 response-content-type" "$PREVIEW_URL" 'response-content-type=application%2Fpdf'
+HDRS=$(curl -s -D - -o /tmp/educloud-preview-body "$PREVIEW_URL")
+check "预览内容可访问" "$(cat /tmp/educloud-preview-body)" "EduCloud 测试课件内容"
+check "预览响应 Content-Type 为 PDF" "$(echo "$HDRS" | tr -d '\r')" "Content-Type: application/pdf"
+check "预览响应为 inline 展示" "$(echo "$HDRS" | tr -d '\r' | grep -i '^content-disposition')" "inline"
+R=$(curl -s "$GATEWAY/api/v1/resources/$RESOURCE_ID/preview-url")
+R=$(curl -s -o /dev/null -w "%{http_code}" "$GATEWAY/api/v1/resources/$RESOURCE_ID/preview-url")
+check "匿名预览已通过资源返回 200" "$R" "200"
+
+# 创建不支持在线预览的 .txt 资源（待审核，所有者本人可访问）
+R=$(curl -s -X POST "$GATEWAY/api/v1/resources/upload-url" -H "Authorization: Bearer $TEACHER_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"file_name":"说明文档.txt","file_type":"text/plain"}')
+TXT_KEY=$(echo "$R" | jq -r '.data.object_key')
+TXT_URL=$(echo "$R" | jq -r '.data.upload_url')
+echo "纯文本说明文档" > /tmp/educloud-sample.txt
+curl -s -o /dev/null -X PUT "$TXT_URL" -H 'Content-Type: text/plain' --data-binary @/tmp/educloud-sample.txt
+R=$(curl -s -X POST "$GATEWAY/api/v1/resources" -H "Authorization: Bearer $TEACHER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"title\":\"预览不支持格式示例_${TS}\",\"description\":\"txt 不支持在线预览\",\"type\":\"document\",\"subject\":\"综合\",\"grade\":\"大一\",\"object_key\":\"$TXT_KEY\",\"file_name\":\"说明文档.txt\",\"file_size\":$(stat -c%s /tmp/educloud-sample.txt),\"format\":\"txt\"}")
+RESOURCE_ID2=$(echo "$R" | jq -r '.data.id')
+R=$(curl -s -X GET "$GATEWAY/api/v1/resources/$RESOURCE_ID2/preview-url" -H "Authorization: Bearer $TEACHER_TOKEN")
+check "不支持预览的格式返回 400 提示下载" "$R" "暂不支持在线预览"
+R=$(curl -s -o /dev/null -w "%{http_code}" "$GATEWAY/api/v1/resources/$RESOURCE_ID2/preview-url")
+check "未审核资源匿名预览被拒（403）" "$R" "403"
+rm -f /tmp/educloud-preview-body /tmp/educloud-sample.txt
+
+echo "== 12.4 健康聚合接口与访问日志 TraceId =="
+R=$(curl -s "$GATEWAY/api/v1/health/services")
+check "健康聚合 total=5" "$R" '"total":5'
+check "健康聚合 5 个服务全部在线" "$R" '"online":5'
+check "健康聚合含 gateway 状态" "$R" '"gateway":"ok"'
+HDRS=$(curl -s -D - -o /dev/null -H "X-Trace-Id: smoke-trace-${TS}" "$GATEWAY/api/v1/health/services")
+check "响应回传 X-Trace-Id（透传客户端 TraceId）" "$(echo "$HDRS" | tr -d '\r')" "X-Trace-Id: smoke-trace-${TS}"
+HDRS=$(curl -s -D - -o /dev/null "$GATEWAY/api/v1/health/services")
+check "未传 TraceId 时网关注入新的 X-Trace-Id" "$(echo "$HDRS" | tr -d '\r' | grep -i '^x-trace-id')" "X-Trace-Id: "
+
 echo "== 13. 探针端点 =="
 # 探针端点由网关自身的 /readyz /healthz 提供；当 GATEWAY 经 nginx(:8088) 访问时，
 # /healthz 会命中 nginx 同路径静态响应、/readyz 会命中 SPA 回退，因此探针默认直连网关(8080)，
@@ -245,6 +333,19 @@ if curl -s -o /dev/null --max-time 2 "$GW_READY/healthz"; then
 else
   echo "  ⏭  跳过探针端点检查（$GW_READY 不可达，可通过 GATEWAY_READY 指定网关地址）"
 fi
+
+echo "== 14. 登录接口专项限流（10 次/分钟/IP，超过返回 429） =="
+# 放在最后执行：触发限流后本 IP 的登录/注册计数会保持到窗口结束（cleanup 会删除限流键）
+RL_HIT=0
+for i in $(seq 1 12); do
+  R=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$GATEWAY/api/v1/auth/login" -H 'Content-Type: application/json' \
+    -d '{"username":"nobody_nonexistent","password":"wrongpass"}')
+  if [ "$R" = "429" ]; then RL_HIT=1; break; fi
+done
+R=$(curl -s -X POST "$GATEWAY/api/v1/auth/login" -H 'Content-Type: application/json' \
+  -d '{"username":"nobody_nonexistent","password":"wrongpass"}')
+check "超过 10 次/分钟返回 429 限流" "$RL_HIT" "1"
+check "限流提示文案" "$R" "操作过于频繁"
 
 echo
 echo "================ 结果: 通过 $PASS 项, 失败 $FAIL 项 ================"

@@ -1,6 +1,8 @@
 # 中间件：MySQL / Redis / MinIO / NATS
 # 单机 k3s 演示环境：各 1 副本 + PVC（local-path 动态供应），保留重建策略；
 # 多节点集群可加主从/副本或改用托管服务（报告如实说明单点与改进方案）。
+# 安全加固：全部中间件以非 root 用户运行（运行期只读根文件系统 + 丢弃全部 capabilities），
+# 启动前由 initContainer 修正数据卷属主（兼容 local-path 首次创建为 root 的 PVC）。
 apiVersion: v1
 kind: Service
 metadata:
@@ -24,10 +26,36 @@ spec:
     metadata:
       labels: { app: mysql }
     spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+        fsGroup: 999
+      initContainers:
+        - name: fix-permissions
+          image: harbor.dev.lan/docker.io/mysql:8.0.33
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"], add: ["CHOWN", "FOWNER"] }
+          command: ["sh", "-c", "chown -R 999:999 /var/lib/mysql"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
       containers:
         - name: mysql
           image: harbor.dev.lan/docker.io/mysql:8.0.33
           imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           env:
             - name: MYSQL_ROOT_PASSWORD
               valueFrom: { secretKeyRef: { name: educloud-secret, key: MYSQL_ROOT_PASSWORD } }
@@ -52,6 +80,19 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/mysql
+            - name: run
+              mountPath: /var/run/mysqld
+            - name: tmp
+              mountPath: /tmp
+            - name: mysql-files
+              mountPath: /var/lib/mysql-files
+      volumes:
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: mysql-files
+          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -84,10 +125,36 @@ spec:
     metadata:
       labels: { app: redis }
     spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+        fsGroup: 999
+      initContainers:
+        - name: fix-permissions
+          image: harbor.dev.lan/redis/redis:7
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"], add: ["CHOWN", "FOWNER"] }
+          command: ["sh", "-c", "chown -R 999:999 /data"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+          volumeMounts:
+            - name: data
+              mountPath: /data
       containers:
         - name: redis
           image: harbor.dev.lan/redis/redis:7
           imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           args: ["redis-server", "--appendonly", "yes"]
           ports: [{ containerPort: 6379, name: redis }]
           resources:
@@ -104,6 +171,11 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -150,10 +222,36 @@ spec:
     metadata:
       labels: { app: minio }
     spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+        fsGroup: 65534
+      initContainers:
+        - name: fix-permissions
+          image: educloud/minio:latest
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"], add: ["CHOWN", "FOWNER"] }
+          command: ["sh", "-c", "chown -R 65534:65534 /data"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+          volumeMounts:
+            - name: data
+              mountPath: /data
       containers:
         - name: minio
           image: educloud/minio:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           args: ["server", "/data", "--address", ":9000", "--console-address", ":9001"]
           env:
             - name: MINIO_ROOT_USER
@@ -179,6 +277,11 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -212,10 +315,19 @@ spec:
     metadata:
       labels: { app: nats }
     spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
       containers:
         - name: nats
           image: educloud/nats:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           args: ["-p", "4222", "-m", "8222"]
           ports:
             - { containerPort: 4222, name: client }
@@ -231,3 +343,9 @@ spec:
             tcpSocket: { port: 4222 }
             initialDelaySeconds: 10
             periodSeconds: 15
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

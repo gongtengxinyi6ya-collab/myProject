@@ -5,6 +5,8 @@ FROM harbor.dev.lan/os/busybox:latest
 
 ARG SERVICE=auth
 COPY bin/${SERVICE} /app/server
+# 非 root 运行（nobody 65534），仅监听端口与写标准输出日志
+USER 65534:65534
 ENV TZ=Asia/Shanghai
 EXPOSE 8080
 ENTRYPOINT ["/app/server"]

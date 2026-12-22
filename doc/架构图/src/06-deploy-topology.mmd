@@ -12,22 +12,23 @@ flowchart TB
       subgraph NS["Namespace: educloud"]
         subgraph FEG["前端接入"]
           WEBS["Service web（NodePort 30080）"]
-          WEBD["Deployment web ×2<br/>Nginx 静态 + /api 反代"]
+          WEBD["Deployment web ×2<br/>Nginx 静态 + /api 反代（非 root 101 · 只读根）"]
           ING["Ingress educloud-web"]
         end
-        subgraph APPG["业务微服务（各 2 副本起 · 滚动更新 · 反亲和 · 探针）"]
+        subgraph APPG["业务微服务（各 2 副本起 · 滚动更新 · 反亲和 · 探针 · 非 root/只读根/drop ALL）"]
           GWD["gateway ×2~6 + HPA + PDB"]
           AUTHD["auth ×2~5 + HPA"]
           RESD["resource ×2~6 + HPA"]
           SEARCHD["search ×2~6 + HPA"]
           NOTID["notification ×2~4 + HPA"]
         end
-        subgraph MWG["中间件（StatefulSet / Deployment · local-path PVC）"]
+        subgraph MWG["中间件（StatefulSet / Deployment · local-path PVC · initContainer 赋权后非 root）"]
           MYSQLS[("mysql-0 · PVC 5Gi")]
           REDISS[("redis-0 · PVC 1Gi<br/>限流 · 检索缓存 · 账号状态缓存")]
           MINIOS[("minio-0 · PVC 10Gi")]
           MEXT["Service minio-external<br/>NodePort 30900"]
           NATSD["nats ×1"]
+          NPG["NetworkPolicy ×11<br/>default-deny-ingress + 最小放行（kube-router 节点源放行）"]
         end
       end
     end
@@ -37,6 +38,7 @@ flowchart TB
   USER -->|"页面与 API"| WEBS
   WEBS --> WEBD
   WEBD -->|"http://gateway:8080"| GWD
+  NPG -.->|"入站策略"| APPG
   GWD --> AUTHD & RESD & SEARCHD & NOTID
   AUTHD & RESD & SEARCHD & NOTID --> MYSQLS
   GWD & AUTHD & RESD & SEARCHD & NOTID --> REDISS

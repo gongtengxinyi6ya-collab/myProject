@@ -9,5 +9,11 @@ ENV GATEWAY_UPSTREAM=http://gateway:8080
 COPY web/dist /usr/share/nginx/html
 COPY deploy/nginx/default.conf.template /etc/nginx/templates/default.conf.template
 
+# 非 root 运行（nginx 镜像自带 nginx 用户 uid=101）：
+# 将 entrypoint/runtime 需要写入的目录交给 nginx 用户，不依赖 root 启动
+RUN chown -R nginx:nginx /etc/nginx/conf.d /var/cache/nginx /var/log/nginx /run \
+    && mkdir -p /etc/nginx/templates && chown -R nginx:nginx /etc/nginx/templates
+
+USER 101:101
 EXPOSE 80
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 CMD curl -fsS -o /dev/null http://127.0.0.1/healthz || exit 1

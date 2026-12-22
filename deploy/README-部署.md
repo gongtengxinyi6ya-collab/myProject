@@ -15,8 +15,9 @@
 > | `deploy/install-k3s-offline.sh` | k3s 离线/在线安装脚本 |
 > | `deploy/deploy-k3s.sh` | 一键部署脚本（apply 清单 + 自动配置 MinIO 对外地址 + 等待就绪） |
 > | `deploy/seed-data.sh` | 通过网关 API 写入演示账号/资源/互动数据（幂等） |
-> | `deploy/smoke-test.sh` | 端到端冒烟测试（51 项断言，退出时自动清理测试数据） |
-> | `deploy/stress/`（`baseline.js`/`writes.js`/`ratelimit.js`/`cleanup.sh`） | k6 读/写/限流压测脚本与压测后清理脚本 |
+> | `deploy/smoke-test.sh` | 端到端冒烟测试（77 项断言，退出时自动清理测试数据与 Redis 键） |
+> | `deploy/stress/`（`baseline.js`/`writes.js`/`ratelimit.js`/`cleanup.sh`） | k6 读/写/限流压测脚本（均带阈值）与压测后清理脚本 |
+> | `Makefile`（仓库根目录） | 统一入口：`make build/test/web-build/compose-up/images/seed/smoke/stress-*/k8s-validate/k8s-deploy/bundle/report` |
 
 ---
 
@@ -183,7 +184,7 @@ sudo k3s kubectl -n educloud get hpa
 #   kubectl -n kube-system logs deploy/metrics-server
 #   kubectl top pods -n educloud
 
-# 2) 端到端冒烟测试（51 项：注册登录/上传预签名/参数与对象键校验/审核状态机/通知去重/检索/下载/收藏/评论/禁用用户 token 失效/管理员保护/探针等）
+# 2) 端到端冒烟测试（77 项：注册登录/上传预签名/参数与对象键校验/审核状态机/通知去重/检索/下载/收藏/评论/禁用用户 token 失效/管理员保护/账号自助改密改资料/在线预览/健康聚合与 TraceId/登录专项限流/探针等）
 GATEWAY=http://<节点IP>:30080 bash scripts/smoke-test.sh
 
 # 3) 浏览器访问
@@ -193,7 +194,7 @@ GATEWAY=http://<节点IP>:30080 bash scripts/smoke-test.sh
 ```
 
 预期核心对象：
-- 命名空间 `educloud` 内：3 个 StatefulSet（mysql/redis/minio）、7 个 Deployment（gateway/auth/resource/search/notification/web/nats，其中 5 个业务服务与 web 各 2 副本）、7 个 HPA、1 个 PDB、2 个 NodePort Service（web 30080、minio-external 30900）、1 个 Ingress。
+- 命名空间 `educloud` 内（共 42 个对象）：Namespace、ConfigMap、Secret 各 1；3 个 StatefulSet（mysql/redis/minio）；7 个 Deployment（gateway/auth/resource/search/notification/web/nats，其中 5 个业务服务与 web 各 2 副本）；11 个 Service（含 NodePort web 30080、minio-external 30900）；5 个 HPA；1 个 PDB；1 个 Ingress；11 个 NetworkPolicy（1 个默认拒绝入站 + 10 个按服务最小放行）。metrics-server 独立 8 个对象。
 
 ---
 
@@ -216,7 +217,7 @@ GATEWAY=http://<VM_IP>:8088 bash smoke-test.sh
 
 访问：Web `http://<VM_IP>:8088`，API `http://<VM_IP>:8080/api/v1`，MinIO 控制台 `http://<VM_IP>:9001`（minioadmin/minioadmin）。
 
-> 开发环境已验证：compose 全容器化（mysql/redis/minio/nats/5 服务/web 共 10 容器）启动正常，冒烟 51/51 通过（`GATEWAY=http://127.0.0.1:8088`）。
+> 开发环境已验证：compose 全容器化（mysql/redis/minio/nats/5 服务/web 共 10 容器，业务容器已换为非 root 镜像）启动正常，冒烟 77/77 通过（`GATEWAY=http://127.0.0.1:8088`）；`go test ./...` 单元测试（cache/jwtutil/middleware/storage/resource）全部通过。
 > 压测后请执行 `bash scripts/stress/cleanup.sh`（compose 环境，重置演示统计用 `RESET_COUNTS=1`）清理压测评论与收藏。
 > 压测脚本：`baseline.js`（读混合 150 req/s）、`writes.js`（写路径 40 req/s）、`ratelimit.js`（限流验证 300 req/s，统计 200/429 计数）。
 
@@ -237,7 +238,13 @@ GATEWAY=http://<VM_IP>:8088 bash smoke-test.sh
 - **有状态中间件**：单机演示为 1 副本 + local-path PVC（MySQL 5Gi / Redis 1Gi / MinIO 10Gi）；数据在 `/var/lib/rancher/k3s/storage/`。多节点生产建议 MySQL 主从/MGR、Redis Sentinel、MinIO 分布式纠删码部署。
 - **滚动更新**：全部 6 个 Deployment（5 个 Go 服务 + web）统一 `RollingUpdate maxSurge=1, maxUnavailable=0` 且 `revisionHistoryLimit: 3`；容器配置 `preStop` 短暂等待，应用收到 SIGTERM 后优雅停机（10s 排空）；gateway 配置 PDB `minAvailable=1`。
 - **探针**：5 个 Go 服务启动/存活探针使用 `/healthz`，就绪探针使用 `/readyz`（检查 MySQL `SELECT 1`，resource 另检查 MinIO 桶可用，依赖未就绪时摘除流量；网关 `/readyz` 报告 Redis 状态但不因 Redis 异常摘流）；web 使用 `/healthz`；中间件分别使用 `mysqladmin ping`、`redis-cli ping`、MinIO `/minio/health/live`、NATS TCP 4222。
-- **网关可信代理与限流**：ConfigMap 的 `TRUSTED_PROXIES`（默认回环 + 私网 CIDR）指定网关信任的反向代理网段，仅当 TCP 对端位于该网段时才采信 `X-Real-IP`/`X-Forwarded-For`；Nginx 将 `X-Forwarded-For` 覆盖为真实对端 `$remote_addr`，客户端伪造来源 IP 无法绕过 200 req/s/IP 限流。限流计数存于 Redis（Lua 原子 `INCR`+`PEXPIRE`，键 `rl:<ip>`），多网关副本共享同一 IP 的额度；Redis 不可用时自动熔断冷却并回退到进程内内存限流器。
+- **安全加固（容器与集群）**：
+  - 全部自建镜像非 root 运行：Go 服务/MinIO/NATS `USER 65534:65534`，web nginx `USER 101:101`（MinIO 镜像保持默认用户以兼容 compose 已有数据卷，K8s 中以 65534 运行由 initContainer 赋权）。
+  - K8s 各 Pod/容器统一 `securityContext`：`seccompProfile: RuntimeDefault`、`runAsNonRoot: true`、`allowPrivilegeEscalation: false`、`readOnlyRootFilesystem: true`、`capabilities.drop: [ALL]`、`fsGroup`；可写目录（`/tmp`、nginx `conf.d`/缓存/日志/run、mysql `/var/run/mysqld` 等）用 `emptyDir`；mysql/redis/minio 通过 initContainer（仅 CHOWN/FOWNER 能力）修正 PVC 属主后切回非 root。
+  - web Pod 声明 `sysctls: net.ipv4.ip_unprivileged_port_start=0`，使 nginx 在 drop ALL capabilities 后仍可绑定 80 端口（K8s ≥1.22 支持该 namespaced safe sysctl）。
+  - `deploy/k8s/05-networkpolicy.yaml`：`default-deny-ingress` + 按服务最小入站放行（web→gateway、gateway→4 业务服务、业务服务→MySQL/Redis、resource/notification→NATS、MinIO 9000 对外等）。kube-router 对节点源流量（kubelet 探针、port-forward、NodePort）内置放行，不会影响探针与访问；如集群 CNI 不支持 NetworkPolicy 则自动不生效（不影响功能）。
+- **网关可信代理与两级限流**：ConfigMap 的 `TRUSTED_PROXIES`（默认回环 + 私网 CIDR）指定网关信任的反向代理网段，仅当 TCP 对端位于该网段时才采信 `X-Real-IP`/`X-Forwarded-For`；Nginx 将 `X-Forwarded-For` 覆盖为真实对端 `$remote_addr`，客户端伪造来源 IP 无法绕过限流。限流分两级：① 登录/注册专项 `POST /auth/login`、`/auth/register` 每 IP 每分钟 10 次（键 `rl:auth:<ip>`，先于全站限流执行）；② 全站每 IP 每秒 200 次（键 `rl:<ip>`）。计数存于 Redis（Lua 原子 `INCR`+`PEXPIRE`），多网关副本共享同一 IP 的额度；Redis 不可用时自动熔断冷却并回退到进程内内存限流器。
+- **账号自助、在线预览与可观测**：`PUT /api/v1/auth/password`（改密后 `token_version+1`，旧 token 全端立即失效并返回新 token）、`PUT /api/v1/auth/profile`；`GET /api/v1/resources/:id/preview-url`（格式白名单内联预签名，10 分钟，不计下载）；网关每请求输出结构化访问日志 `[access] level= method= path= status= latency= ip= trace=`（5xx 或 >500ms 标 WARN）并回写 `X-Trace-Id`；`GET /api/v1/health/services` 聚合探测 5 个服务供管理后台实时在线状态（每 10s 刷新）。
 - **Redis 缓存**：ConfigMap 的 `REDIS_ADDR=redis:6379`、`CACHE_TTL_SECONDS=60`。search 服务缓存分面/热门（键 `search:facets:v1`/`search:hot:v1`，TTL 60s；resource 在审核/编辑/删除已通过资源时主动 `DEL` 失效）；`CachedUserChecker` 缓存账号状态 `user:state:{uid}`（TTL 30s，auth 在状态变更时同步刷新，禁用旧 token 仍即时失效）。所有 Redis 访问 fail-open（失败进入 3s 熔断冷却后回退 MySQL/本地限流），网关 `/readyz` 额外返回 `redis: ok|degraded|disabled` 但不因 Redis 摘流。
 - **存储类**：清单使用 `storageClassName: local-path`（k3s 默认 StorageClass）。
 

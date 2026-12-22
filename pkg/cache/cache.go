@@ -157,6 +157,9 @@ const (
 // KeyRateLimit 限流计数键（按客户端 IP）
 func KeyRateLimit(ip string) string { return "rl:" + ip }
 
+// KeyAuthRateLimit 登录/注册专项限流计数键（按客户端 IP，与全站限流分开计数）
+func KeyAuthRateLimit(ip string) string { return "rl:auth:" + ip }
+
 // KeyFacets 检索分面缓存键
 func KeyFacets() string { return facetsKey }
 

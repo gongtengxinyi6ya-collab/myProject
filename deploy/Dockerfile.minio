@@ -3,6 +3,8 @@
 FROM harbor.dev.lan/os/busybox:latest
 
 COPY deploy/artifacts/minio /usr/bin/minio
+# 说明：数据目录 /data 需可写；K8s 中以非 root（65534）运行并由 initContainer 赋权，
+#       docker-compose 下由镜像默认用户运行以兼容已有数据卷
 EXPOSE 9000 9001
 VOLUME ["/data"]
 ENTRYPOINT ["/usr/bin/minio"]

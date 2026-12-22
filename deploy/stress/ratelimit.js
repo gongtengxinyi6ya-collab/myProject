@@ -25,6 +25,10 @@ export const options = {
       maxVUs: Math.max(200, RATE * 2),
     },
   },
+  thresholds: {
+    // 超过全站 200 req/s/IP 限流时，必须出现 429（否则压测未真正触达限流阈值，脚本应失败提示）
+    rate_429: ['count>0'],
+  },
   summaryTrendStats: ['min', 'avg', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
 }
 

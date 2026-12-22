@@ -149,13 +149,20 @@ func clientIP(c *gin.Context, trusted []*net.IPNet) string {
 
 type ginCtxKey struct{}
 
-const rateLimitPerSecond = 200 // 每 IP 每秒请求上限
+const (
+	rateLimitPerSecond = 200 // 全站每 IP 每秒请求上限
+
+	// 登录/注册专项限流：全站限流对撞库/暴力破解过于宽松，单独按 IP 限制（固定窗口）
+	authPathPerMinute = 10          // 每个 IP 每分钟允许的登录/注册请求数
+	authPathWindow    = time.Minute // 登录/注册限流窗口
+)
 
 func main() {
 	gin.SetMode(gin.ReleaseMode)
 	secret := config.JWTSecret()
 	rl := newRateLimiter(time.Second, rateLimitPerSecond) // 本地回退限流器
-	redisC := cache.Init(config.RedisAddr())              // Redis 分布式限流（多副本共享计数），不可用时回退本地
+	authRL := newRateLimiter(authPathWindow, authPathPerMinute)
+	redisC := cache.Init(config.RedisAddr()) // Redis 分布式限流（多副本共享计数），不可用时回退本地
 	defer redisC.Close()
 	trusted := parseCIDRs(config.Get("TRUSTED_PROXIES", defaultTrustedProxies))
 
@@ -207,7 +214,35 @@ func main() {
 	} else if err := r.SetTrustedProxies(splitTrim(tp)); err != nil {
 		log.Printf("[gateway] invalid TRUSTED_PROXIES (%s): %v", tp, err)
 	}
-	r.Use(gin.Recovery(), middleware.CORS())
+	r.Use(gin.Recovery(), middleware.CORS(), accessLog())
+
+	// 登录/注册专项限流：先于全站限流，超过 10 次/分钟/IP 返回 429（Redis 分布式计数，失败回退本地）
+	r.Use(func(c *gin.Context) {
+		path := c.Request.URL.Path
+		if c.Request.Method != http.MethodPost || (path != "/api/v1/auth/login" && path != "/api/v1/auth/register") {
+			c.Next()
+			return
+		}
+		ip := clientIP(c, trusted)
+		allowed := false
+		if redisC.Enabled() {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 150*time.Millisecond)
+			ok, err := redisC.Allow(ctx, cache.KeyAuthRateLimit(ip), authPathPerMinute, authPathWindow)
+			cancel()
+			if err == nil {
+				allowed = ok
+			} else {
+				allowed = authRL.allow(ip)
+			}
+		} else {
+			allowed = authRL.allow(ip)
+		}
+		if !allowed {
+			response.TooManyRequests(c, "操作过于频繁，请稍后重试")
+			return
+		}
+		c.Next()
+	})
 
 	// 限流中间件：探针与 CORS 预检豁免
 	// 优先使用 Redis 固定窗口计数（多网关副本共享同一 IP 的 200 req/s 额度）；
@@ -255,6 +290,53 @@ func main() {
 			cancel()
 		}
 		response.OK(c, gin.H{"service": "gateway", "status": "ready", "redis": redisState})
+	})
+	// /api/v1/health/services 聚合探测下游各服务的 /healthz（公开、无鉴权，供管理后台实时显示服务在线状态；经 web 的 /api 反代可达）
+	// 只读、并发探测、总超时 1s：任一服务不可达仅标记 down，不影响网关自身返回 200
+	r.GET("/api/v1/health/services", func(c *gin.Context) {
+		names := []string{"gateway", "auth", "resource", "search", "notification"}
+		results := make(map[string]string, len(names))
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		check := func(name, url string) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
+				defer cancel()
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+				state := "down"
+				if err == nil {
+					if resp, e := http.DefaultClient.Do(req); e == nil {
+						if resp.StatusCode == http.StatusOK {
+							state = "ok"
+						}
+						_ = resp.Body.Close()
+					}
+				}
+				mu.Lock()
+				results[name] = state
+				mu.Unlock()
+			}()
+		}
+		targets := map[string][2]string{
+			"auth":         {"AUTH_SERVICE_URL", "http://127.0.0.1:8081"},
+			"resource":     {"RESOURCE_SERVICE_URL", "http://127.0.0.1:8082"},
+			"search":       {"SEARCH_SERVICE_URL", "http://127.0.0.1:8083"},
+			"notification": {"NOTIFICATION_SERVICE_URL", "http://127.0.0.1:8084"},
+		}
+		for name, t := range targets {
+			check(name, strings.TrimRight(config.Get(t[0], t[1]), "/")+"/healthz")
+		}
+		check("gateway", "http://127.0.0.1:"+config.Get("PORT", "8080")+"/healthz")
+		wg.Wait()
+		online := 0
+		for _, s := range results {
+			if s == "ok" {
+				online++
+			}
+		}
+		response.OK(c, gin.H{"total": len(names), "online": online, "services": results})
 	})
 
 	// JWT 校验：对需要登录的路由校验签名与有效期；下游服务用同一密钥二次校验并检查账号状态
@@ -331,6 +413,33 @@ func main() {
 	httpserver.Run(srv, "gateway")
 }
 
+// accessLog 访问日志中间件：记录方法、路径、状态码、耗时、客户端 IP 与 TraceId（5xx 额外输出慢请求/上游错误）
+func accessLog() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		start := time.Now()
+		// 预先生成 TraceId，保证出错/转发路径也能在响应与日志中看到同一个 ID
+		if c.GetString(middleware.CtxTraceID) == "" {
+			tid := strings.TrimSpace(c.GetHeader("X-Trace-Id"))
+			if tid == "" {
+				tid = newTraceID()
+			}
+			c.Set(middleware.CtxTraceID, tid)
+		}
+		c.Header("X-Trace-Id", c.GetString(middleware.CtxTraceID))
+		c.Next()
+		latency := time.Since(start)
+		// 访问日志：一行一条（结构化 key=value），docker logs / kubectl logs 可直接按 trace 检索；
+		// 慢请求（>500ms）与 5xx 额外标记，便于从中快速定位异常
+		level := "INFO"
+		if c.Writer.Status() >= 500 || latency > 500*time.Millisecond {
+			level = "WARN"
+		}
+		log.Printf("[access] level=%s method=%s path=%s status=%d latency=%s ip=%s trace=%s",
+			level, c.Request.Method, c.Request.URL.Path, c.Writer.Status(), latency.Round(time.Microsecond),
+			c.ClientIP(), c.GetString(middleware.CtxTraceID))
+	}
+}
+
 func splitTrim(v string) []string {
 	out := []string{}
 	for _, s := range strings.Split(v, ",") {
@@ -360,7 +469,7 @@ func isPublic(path, method string) bool {
 		if path == "/api/v1/resources" ||
 			strings.HasPrefix(path, "/api/v1/resources/") ||
 			strings.HasPrefix(path, "/api/v1/search") ||
-			path == "/healthz" || path == "/readyz" {
+			path == "/healthz" || path == "/readyz" || strings.HasPrefix(path, "/api/v1/health") {
 			return true
 		}
 	}

@@ -9,15 +9,15 @@ flowchart TB
   subgraph L2["② 接入层（容器化 · 多副本）"]
     direction LR
     WEB["web（Nginx）×2<br/>静态资源 + /api 反向代理<br/>NodePort :30080 / Traefik Ingress"]
-    GW["gateway ×2（HPA 2~6）<br/>统一路由 · JWT 校验 · 分布式限流 200 req/s/IP（Redis 计数，回退本地）<br/>TraceId 透传 · 502 统一 · PDB"]
+    GW["gateway ×2（HPA 2~6）<br/>统一路由 · JWT 校验 · 两级限流（全站 200 req/s + 登录 10 次/分，Redis 计数）<br/>结构化访问日志 · TraceId 透传/回传 · 聚合健康探测 · 502 统一 · PDB"]
   end
 
   subgraph L3["③ 微服务层（K8s Deployment · 多副本 · HPA · 探针）"]
     direction LR
-    AUTH["auth ×2（2~5）<br/>注册登录 · 角色 · JWT 签发（HS256/iss/ver）<br/>账号状态变更即时刷新缓存"]
-    RES["resource ×2（2~6）<br/>资源 · 收藏 · 评论 · 审核（状态机）· 统计<br/>审核/编辑/删除后主动失效检索缓存"]
+    AUTH["auth ×2（2~5）<br/>注册登录 · 角色 · JWT 签发（HS256/iss/ver）<br/>账号自助改密/改资料 · 状态变更即时刷新缓存"]
+    RES["resource ×2（2~6）<br/>资源 · 收藏 · 评论 · 审核（状态机）· 统计<br/>上传/下载/内联预览预签名 · 缓存主动失效"]
     SEARCH["search ×2（2~6）<br/>关键字/分面检索 · 热门排行<br/>分面/热门走 Redis 缓存（TTL 60s）"]
-    NOTI["notification ×2（2~4）<br/>站内信 · 未读计数（队列组订阅去重）"]
+    NOTI["notification ×2（2~4）<br/>站内信 · 未读计数（队列组订阅去重）<br/>前端每 30s 轮询未读数"]
   end
 
   subgraph L4["④ 中间件与数据层（StatefulSet · local-path PVC）"]
@@ -36,10 +36,10 @@ flowchart TB
     MS["metrics-server<br/>HPA 指标源"]
   end
 
-  subgraph L6["⑥ 运维与测试层"]
+  subgraph L6["⑥ 运维与测试层（容器加固：非 root · 只读根 · drop ALL · NetworkPolicy 默认拒绝）"]
     direction LR
     OBS["metrics-server（已部署）<br/>Prometheus / Grafana（规划）"]
-    TEST["k6 / hey / vegeta 压测<br/>smoke-test.sh 冒烟 51 项"]
+    TEST["go test 单元测试 · k6 压测（带阈值）<br/>smoke-test.sh 冒烟 77 项 · Makefile"]
   end
 
   U1 & U2 & U3 --> WEB

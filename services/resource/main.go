@@ -111,6 +111,7 @@ func main() {
 		api.GET("/resources", middleware.OptionalAuth(secret, userCheck), listResources)
 		api.GET("/resources/:id", middleware.OptionalAuth(secret, userCheck), getResource)
 		api.GET("/resources/:id/download-url", middleware.OptionalAuth(secret, userCheck), downloadURL)
+		api.GET("/resources/:id/preview-url", middleware.OptionalAuth(secret, userCheck), previewURL)
 		api.GET("/resources/:id/comments", listComments)
 
 		// 需登录
@@ -206,7 +207,7 @@ func sanitizeExt(ext string) (string, bool) {
 	if ext == "" {
 		return "", true
 	}
-	if !strings.HasPrefix(ext, ".") || len(ext) > maxFileExt {
+	if !strings.HasPrefix(ext, ".") || len(ext) < 2 || len(ext) > maxFileExt {
 		return "", false
 	}
 	for _, ch := range ext[1:] {
@@ -408,6 +409,78 @@ func getResource(c *gin.Context) {
 		favorited = n > 0
 	}
 	response.OK(c, gin.H{"resource": res, "favorited": favorited})
+}
+
+// previewContentTypes 可在线预览的格式 -> MIME 类型（其余格式提示下载）
+var previewContentTypes = map[string]string{
+	".pdf":  "application/pdf",
+	".png":  "image/png",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif":  "image/gif",
+	".webp": "image/webp",
+	".mp4":  "video/mp4",
+	".webm": "video/webm",
+	".mp3":  "audio/mpeg",
+	".wav":  "audio/wav",
+	".m4a":  "audio/mp4",
+	".ogg":  "audio/ogg",
+}
+
+// previewExt 从 format 或 file_name 中解析小写扩展名（含前导点，如 ".pdf"）
+func previewExt(format, fileName string) string {
+	ext := strings.ToLower(strings.TrimSpace(format))
+	if ext != "" && !strings.HasPrefix(ext, ".") {
+		ext = "." + ext
+	}
+	if ext == "" {
+		if i := lastIndexDot(fileName); i >= 0 {
+			ext = strings.ToLower(fileName[i:])
+		}
+	}
+	return ext
+}
+
+// previewURL 生成在线预览用的预签名 URL（内联展示，不增加下载计数）：
+// 仅对 PDF/图片/音视频等浏览器可直接渲染的格式开放，其他格式返回 400 提示下载。
+func previewURL(c *gin.Context) {
+	id, ok := parseID(c)
+	if !ok {
+		return
+	}
+	var res model.Resource
+	if err := store.First(&res, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			response.NotFound(c, "资源不存在")
+		} else {
+			response.ServerError(c, "查询资源失败")
+		}
+		return
+	}
+	role := middleware.GetRole(c)
+	if res.Status != model.StatusApproved && role != model.RoleAdmin && middleware.GetUserID(c) != res.OwnerID {
+		response.Forbidden(c, "资源未通过审核或已下架")
+		return
+	}
+	if res.ObjectKey == "" || res.ObjectKey == "null" {
+		response.NotFound(c, "资源文件不存在")
+		return
+	}
+	ct, ok := previewContentTypes[previewExt(res.Format, res.FileName)]
+	if !ok {
+		response.BadRequest(c, "该格式暂不支持在线预览，请下载后查看")
+		return
+	}
+	u, err := objS.PresignGetInline(c.Request.Context(), res.ObjectKey, ct, res.FileName, 10*time.Minute)
+	if err != nil {
+		response.ServerError(c, "生成预览地址失败")
+		return
+	}
+	response.OK(c, gin.H{
+		"preview_url":  u,
+		"content_type": ct,
+		"expires_at":   time.Now().Add(10 * time.Minute).Unix(),
+	})
 }
 
 func downloadURL(c *gin.Context) {
@@ -747,6 +820,20 @@ var auditTransitions = map[string]struct {
 	"offline": {from: []string{model.StatusApproved}, to: model.StatusOffline},
 }
 
+// auditAllowed 判断当前状态是否允许执行指定审核动作（动作本身是否存在由调用方先校验）
+func auditAllowed(status, action string) bool {
+	tr, ok := auditTransitions[action]
+	if !ok {
+		return false
+	}
+	for _, from := range tr.from {
+		if status == from {
+			return true
+		}
+	}
+	return false
+}
+
 func auditResource(c *gin.Context) {
 	id, ok := parseID(c)
 	if !ok {
@@ -774,14 +861,7 @@ func auditResource(c *gin.Context) {
 		response.BadRequest(c, "驳回或下架必须填写原因")
 		return
 	}
-	allowed := false
-	for _, from := range tr.from {
-		if res.Status == from {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
+	if !auditAllowed(res.Status, body.Action) {
 		response.BadRequest(c, fmt.Sprintf("当前状态（%s）不允许执行 %s 操作", res.Status, body.Action))
 		return
 	}

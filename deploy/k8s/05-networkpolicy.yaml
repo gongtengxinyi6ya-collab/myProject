@@ -1,0 +1,168 @@
+# 网络隔离：默认拒绝 + 按需放行的 Ingress 策略（k3s 内置 kube-router 支持 NetworkPolicy）
+# 说明：
+#  - default-deny-ingress 选中命名空间内全部 Pod 且不放行任何来源：未被后续策略命中的入站流量一律拒绝。
+#  - 节点侧流量（kubelet 探针、kubectl port-forward/exec、NodePort 经 kube-proxy 转发）由 kube-router
+#    内置的 "源地址为本地节点" 规则直接放行，无需在策略里额外声明，因此不会影响探针与调试。
+#  - 对外入口仅两个：web:80（NodePort 30080 / Traefik Ingress）与 minio:9000（NodePort 30900，
+#    浏览器预签名直传/直下），对任意来源放行；其余中间件与服务只接受指定 Pod 的访问。
+#  - 仅限制 Ingress；Egress 限制留作后续演进（避免误伤 DNS/ClusterIP 解析与探针来源端口）。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: educloud
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web
+  namespace: educloud
+spec:
+  podSelector: { matchLabels: { app: web } }
+  policyTypes: [Ingress]
+  ingress:
+    # 前端入口：NodePort 30080 / Traefik Ingress，任意来源
+    - ports:
+        - { protocol: TCP, port: 80 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway
+  namespace: educloud
+spec:
+  podSelector: { matchLabels: { app: gateway } }
+  policyTypes: [Ingress]
+  ingress:
+    # 网关只接受 Web（Nginx 反向代理）访问
+    - from:
+        - podSelector: { matchLabels: { app: web } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: auth
+  namespace: educloud
+spec:
+  podSelector: { matchLabels: { app: auth } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: gateway } }
+      ports:
+        - { protocol: TCP, port: 8081 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: resource
+  namespace: educloud
+spec:
+  podSelector: { matchLabels: { app: resource } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: gateway } }
+      ports:
+        - { protocol: TCP, port: 8082 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: search
+  namespace: educloud
+spec:
+  podSelector: { matchLabels: { app: search } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: gateway } }
+      ports:
+        - { protocol: TCP, port: 8083 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: notification
+  namespace: educloud
+spec:
+  podSelector: { matchLabels: { app: notification } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: gateway } }
+      ports:
+        - { protocol: TCP, port: 8084 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mysql
+  namespace: educloud
+spec:
+  podSelector: { matchLabels: { app: mysql } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [auth, resource, search, notification]
+      ports:
+        - { protocol: TCP, port: 3306 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis
+  namespace: educloud
+spec:
+  podSelector: { matchLabels: { app: redis } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [gateway, auth, resource, search, notification]
+      ports:
+        - { protocol: TCP, port: 6379 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: minio
+  namespace: educloud
+spec:
+  podSelector: { matchLabels: { app: minio } }
+  policyTypes: [Ingress]
+  ingress:
+    # S3 端口对外：浏览器预签名直传/直下经 NodePort 30900 访问，来源为任意客户端地址
+    # 控制台端口 9001 不对外放行（调试时用 kubectl port-forward 经节点本地转发即可）
+    - ports:
+        - { protocol: TCP, port: 9000 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nats
+  namespace: educloud
+spec:
+  podSelector: { matchLabels: { app: nats } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [resource, notification]
+      ports:
+        - { protocol: TCP, port: 4222 }

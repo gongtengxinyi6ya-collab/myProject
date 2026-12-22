@@ -34,7 +34,9 @@
           <el-icon color="#2563eb"><Odometer /></el-icon> {{ route.meta.title }}
         </div>
         <div style="display: flex; align-items: center; gap: 12px">
-          <el-tag type="success" effect="plain" size="small">5 个微服务在线</el-tag>
+          <el-tooltip :content="healthTip" placement="bottom">
+            <el-tag :type="healthTagType" effect="plain" size="small">{{ healthText }}</el-tag>
+          </el-tooltip>
           <span style="font-size: 13px; color: #64748b">{{ auth.user?.nickname || auth.user?.username }}</span>
           <el-button size="small" text type="danger" @click="logout">退出</el-button>
         </div>
@@ -47,12 +49,48 @@
 </template>
 
 <script setup>
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { api } from '../api'
 import { useAuthStore } from '../store'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+
+// 微服务在线状态：每 10s 调网关聚合健康接口实时探测（不再是静态标签）
+const health = ref({ online: null, total: 5, services: {} })
+let timer = null
+
+const NAMES = { gateway: '网关', auth: '认证', resource: '资源', search: '检索', notification: '通知' }
+const healthText = computed(() => {
+  if (health.value.online === null) return '服务状态检测中…'
+  return `${health.value.online}/${health.value.total} 微服务在线`
+})
+const healthTagType = computed(() => {
+  if (health.value.online === null) return 'info'
+  return health.value.online === health.value.total ? 'success' : 'danger'
+})
+const healthTip = computed(() => {
+  const s = health.value.services || {}
+  const parts = Object.keys(NAMES).map((k) => `${NAMES[k]}：${s[k] === 'ok' ? '在线' : s[k] ? '异常' : '未知'}`)
+  return parts.join('　') + '（每 10 秒自动刷新）'
+})
+
+async function loadHealth() {
+  try {
+    const d = await api.healthServices()
+    health.value = { online: d.online, total: d.total, services: d.services || {} }
+  } catch {
+    health.value = { online: 0, total: health.value.total, services: {} }
+  }
+}
+
+onMounted(() => {
+  loadHealth()
+  timer = setInterval(() => { if (!document.hidden) loadHealth() }, 10000)
+})
+onUnmounted(() => clearInterval(timer))
 
 function logout() {
   auth.logout()

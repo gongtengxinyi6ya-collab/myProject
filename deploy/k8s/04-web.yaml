@@ -17,6 +17,14 @@ spec:
     metadata:
       labels: { app: web }
     spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+        fsGroup: 101
+        # 非 root（101）且 drop ALL capabilities 时仍允许监听 80（<1024）端口；
+        # net.ipv4.ip_unprivileged_port_start 自 K8s 1.22 起为 namespaced safe sysctl
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -28,10 +36,25 @@ spec:
         - name: web
           image: educloud/web:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           env:
             - name: GATEWAY_UPSTREAM
               value: "http://gateway:8080"
+            - name: NGINX_ENTRYPOINT_QUIET_LOGS
+              value: "1"
           ports: [{ containerPort: 80, name: http }]
+          volumeMounts:
+            - { name: nginx-conf, mountPath: /etc/nginx/conf.d }
+            - { name: nginx-cache, mountPath: /var/cache/nginx }
+            - { name: nginx-log, mountPath: /var/log/nginx }
+            - { name: nginx-run, mountPath: /run }
+            - { name: tmp, mountPath: /tmp }
           resources:
             requests: { cpu: 50m, memory: 32Mi }
             limits: { cpu: 300m, memory: 128Mi }
@@ -46,6 +69,17 @@ spec:
             httpGet: { path: /healthz, port: 80 }
             initialDelaySeconds: 5
             periodSeconds: 10
+      volumes:
+        - name: nginx-conf
+          emptyDir: {}
+        - name: nginx-cache
+          emptyDir: {}
+        - name: nginx-log
+          emptyDir: {}
+        - name: nginx-run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
 ---
 # NodePort 30080：单机环境可直接通过 http://<虚拟机IP>:30080 访问 Web 与 /api
 apiVersion: v1

@@ -89,11 +89,42 @@ func (s *Storage) PresignPut(ctx context.Context, objectKey string, expiry time.
 	return u.String(), nil
 }
 
-// PresignGet 生成预签名下载 URL
+// PresignGet 生成预签名下载 URL（Content-Disposition: attachment 由浏览器另存）
 func (s *Storage) PresignGet(ctx context.Context, objectKey string, expiry time.Duration) (string, error) {
 	u, err := s.public.PresignedGetObject(ctx, s.bucket, objectKey, expiry, url.Values{})
 	if err != nil {
 		return "", err
 	}
 	return u.String(), nil
+}
+
+// PresignGetInline 生成用于在线预览的预签名 URL：通过 S3 的 response-content-* 查询参数
+// 让浏览器按指定 MIME 类型内联展示（PDF/图片/音视频）而不是触发下载。
+func (s *Storage) PresignGetInline(ctx context.Context, objectKey, contentType, filename string, expiry time.Duration) (string, error) {
+	params := url.Values{}
+	if contentType != "" {
+		params.Set("response-content-type", contentType)
+	}
+	// inline 展示：文件名做保守转义（仅保留 ASCII 可见字符，避免引号/换行注入响应头）
+	safe := sanitizeHeaderFilename(filename)
+	disp := "inline"
+	if safe != "" {
+		disp = `inline; filename="` + safe + `"`
+	}
+	params.Set("response-content-disposition", disp)
+	u, err := s.public.PresignedGetObject(ctx, s.bucket, objectKey, expiry, params)
+	if err != nil {
+		return "", err
+	}
+	return u.String(), nil
+}
+
+func sanitizeHeaderFilename(name string) string {
+	out := make([]rune, 0, len(name))
+	for _, r := range name {
+		if r >= 0x20 && r < 0x7f && r != '"' && r != '\\' && r != ';' {
+			out = append(out, r)
+		}
+	}
+	return string(out)
 }

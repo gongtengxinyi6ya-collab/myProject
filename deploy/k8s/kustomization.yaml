@@ -7,3 +7,4 @@ resources:
   - 02-middleware.yaml
   - 03-services.yaml
   - 04-web.yaml
+  - 05-networkpolicy.yaml

@@ -29,6 +29,7 @@
               </span>
               <template #dropdown>
                 <el-dropdown-menu>
+                  <el-dropdown-item command="account">账号设置</el-dropdown-item>
                   <el-dropdown-item command="notifications">消息通知</el-dropdown-item>
                   <el-dropdown-item v-if="auth.isAdmin" command="admin">管理后台</el-dropdown-item>
                   <el-dropdown-item divided command="logout">退出登录</el-dropdown-item>
@@ -46,19 +47,25 @@
     <main class="page-wrap">
       <router-view />
     </main>
+    <AccountDialog v-model="accountOpen" />
   </div>
 </template>
 
 <script setup>
+import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../store'
+import AccountDialog from '../components/AccountDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const accountOpen = ref(false)
 
 function onCommand(cmd) {
-  if (cmd === 'logout') {
+  if (cmd === 'account') {
+    accountOpen.value = true
+  } else if (cmd === 'logout') {
     auth.logout()
     router.push('/')
   } else if (cmd === 'admin') {

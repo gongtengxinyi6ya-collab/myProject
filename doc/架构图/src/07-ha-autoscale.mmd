@@ -6,8 +6,10 @@ flowchart TB
     H3["零中断滚动更新<br/>RollingUpdate maxSurge=1 · maxUnavailable=0<br/>preStop 等待 + SIGTERM 优雅停机"]
     H4["故障自愈<br/>Pod 异常退出 → Deployment/StatefulSet 自动重建"]
     H5["Pod 反亲和<br/>preferred podAntiAffinity（单节点退化为同节点，多节点自动分散）"]
-    H6["入口与业务保护<br/>Service 负载均衡 · gateway PDB minAvailable=1<br/>网关限流 200 req/s/IP（Redis 分布式计数，多副本共享；故障回退本地 + 熔断）"]
+    H6["入口与业务保护<br/>Service 负载均衡 · gateway PDB minAvailable=1<br/>两级限流（全站 200 req/s + 登录 10 次/分，Redis 分布式计数，故障回退本地 + 熔断）"]
+    H7["容器与网络安全<br/>非 root（65534/101）· 只读根文件系统 · drop ALL · seccomp RuntimeDefault<br/>NetworkPolicy default-deny-ingress + 最小放行 · initContainer 赋权 PVC"]
     H1 --> H2 --> H3 --> H4
+    H7 -.-> H1
     H5 -.-> H1
     H6 -.-> H1
   end

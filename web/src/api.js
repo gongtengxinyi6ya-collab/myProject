@@ -25,7 +25,7 @@ http.interceptors.response.use(
     const body = res.data
     if (body && typeof body.code !== 'undefined' && body.code !== 0) {
       if (body.code === 40100) handleUnauthorized()
-      ElMessage.error(body.message || '请求失败')
+      if (!res.config?.silent) ElMessage.error(body.message || '请求失败')
       return Promise.reject(new Error(body.message || '请求失败'))
     }
     return body ? body.data : res.data
@@ -34,7 +34,7 @@ http.interceptors.response.use(
     const body = err.response?.data
     const msg = body?.message || err.message || '网络异常'
     if (err.response?.status === 401) handleUnauthorized()
-    ElMessage.error(msg)
+    if (!err.config?.silent) ElMessage.error(msg)
     return Promise.reject(new Error(msg))
   },
 )
@@ -44,10 +44,14 @@ export const api = {
   register: (p) => http.post('/auth/register', p),
   login: (p) => http.post('/auth/login', p),
   me: () => http.get('/auth/me'),
+  changePassword: (p) => http.put('/auth/password', p),
+  updateProfile: (p) => http.put('/auth/profile', p),
+  healthServices: () => http.get('/health/services', { silent: true }),
   // resources
   listResources: (params) => http.get('/resources', { params }),
   getResource: (id) => http.get(`/resources/${id}`),
   downloadURL: (id) => http.get(`/resources/${id}/download-url`),
+  previewURL: (id) => http.get(`/resources/${id}/preview-url`),
   uploadURL: (p) => http.post('/resources/upload-url', p),
   createResource: (p) => http.post('/resources', p),
   updateResource: (id, p) => http.put(`/resources/${id}`, p),
@@ -63,7 +67,7 @@ export const api = {
   facets: () => http.get('/search/facets'),
   // notifications
   notifications: () => http.get('/notifications'),
-  unreadCount: () => http.get('/notifications/unread-count'),
+  unreadCount: () => http.get('/notifications/unread-count', { silent: true }),
   readNotification: (id) => http.post(`/notifications/${id}/read`),
   readAllNotifications: () => http.post('/notifications/read-all'),
   // admin

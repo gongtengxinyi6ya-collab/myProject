@@ -21,6 +21,9 @@
           <span v-if="res.file_size"><el-icon><Document /></el-icon> {{ formatSize(res.file_size) }}</span>
         </div>
         <div style="display: flex; gap: 10px; flex-wrap: wrap">
+          <el-button v-if="previewKind" size="large" :icon="View" :loading="previewing" @click="togglePreview">
+            {{ previewUrl ? '收起预览' : '在线预览' }}
+          </el-button>
           <el-button type="primary" size="large" :icon="Download" :loading="downloading" @click="download">下载资源</el-button>
           <el-button size="large" :icon="res._fav ? StarFilled : Star" :type="res._fav ? 'warning' : 'default'" @click="toggleFav">
             {{ res._fav ? '已收藏' : '收藏' }}
@@ -29,6 +32,19 @@
         <div v-if="res.tags" style="margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap">
           <el-tag v-for="t in res.tags.split(/[,，]/)" :key="t" size="small" type="info" effect="plain" round># {{ t }}</el-tag>
         </div>
+      </div>
+    </div>
+
+    <div v-if="res && previewUrl" class="panel">
+      <h3><el-icon><View /></el-icon> 在线预览（{{ res.file_name || res.title }}）</h3>
+      <div class="preview-box">
+        <img v-if="previewKind === 'image'" :src="previewUrl" :alt="res.title" class="preview-img" />
+        <video v-else-if="previewKind === 'video'" :src="previewUrl" controls class="preview-video"></video>
+        <audio v-else-if="previewKind === 'audio'" :src="previewUrl" controls style="width: 100%"></audio>
+        <iframe v-else :src="previewUrl" class="preview-frame" title="资源预览"></iframe>
+      </div>
+      <div style="font-size: 12px; color: #94a3b8; margin-top: 8px">
+        预览地址为对象存储 10 分钟有效的预签名链接，不占用服务带宽，也不计入下载次数。
       </div>
     </div>
 
@@ -61,7 +77,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Download, Star, StarFilled } from '@element-plus/icons-vue'
+import { Download, Star, StarFilled, View } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { STATUS_META, formatSize, formatTime, typeMeta } from '../format'
 import { useAuthStore } from '../store'
@@ -73,8 +89,39 @@ const downloading = ref(false)
 const res = ref(null)
 const comments = ref([])
 const commentText = ref('')
+const previewUrl = ref('')
+const previewing = ref(false)
 
 const meta = computed(() => typeMeta(res.value?.type))
+
+// 可在线预览的扩展名（与后端 resource 服务的 preview-url 白名单一致）
+const PREVIEW_KINDS = {
+  pdf: 'pdf',
+  png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image',
+  mp4: 'video', webm: 'video',
+  mp3: 'audio', wav: 'audio', m4a: 'audio', ogg: 'audio',
+}
+const previewKind = computed(() => {
+  const r = res.value
+  if (!r) return ''
+  let ext = (r.format || '').toLowerCase()
+  if (!ext && r.file_name && r.file_name.includes('.')) ext = r.file_name.split('.').pop().toLowerCase()
+  return PREVIEW_KINDS[ext] || ''
+})
+
+async function togglePreview() {
+  if (previewUrl.value) {
+    previewUrl.value = ''
+    return
+  }
+  previewing.value = true
+  try {
+    const d = await api.previewURL(res.value.id)
+    previewUrl.value = d.preview_url
+  } finally {
+    previewing.value = false
+  }
+}
 
 async function load() {
   loading.value = true
@@ -118,3 +165,10 @@ async function submitComment() {
 
 onMounted(load)
 </script>
+
+<style scoped>
+.preview-box { border: 1px solid #e5e9f2; border-radius: 10px; overflow: hidden; background: #f8fafc; }
+.preview-frame { width: 100%; height: 70vh; min-height: 420px; border: none; display: block; background: #fff; }
+.preview-img { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; }
+.preview-video { display: block; width: 100%; max-height: 70vh; background: #000; }
+</style>
