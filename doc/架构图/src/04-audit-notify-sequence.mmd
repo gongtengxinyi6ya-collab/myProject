@@ -1,0 +1,28 @@
+sequenceDiagram
+  autonumber
+  actor A as 管理员（管理后台）
+  participant G as gateway
+  participant R as resource
+  participant DB as MySQL
+  participant RC as Redis
+  participant N as NATS
+  participant NF as notification
+  actor T as 上传教师
+
+  A->>G: POST /api/v1/admin/resources/{id}/audit<br/>{action: approve / reject / offline, reason}
+  G->>RC: 限流计数 INCR rl:{ip}（Lua 原子，超 200/s 返回 429；故障回退本地）
+  G->>G: 校验 JWT（HS256 / iss / 有效期）
+  G->>R: 转发（透传 Authorization 与 X-Trace-Id）
+  R->>RC: 读取账号状态缓存（未命中回退 DB 并回填）
+  R->>R: 校验 JWT + RequireRole(admin)<br/>校验状态机流转（reject/offline 必填原因）
+  R->>DB: 更新 resource.status = approved / rejected / offline
+  R->>DB: 写入 audit_log（管理员、动作、意见）
+  R->>RC: DEL search:facets:v1 / search:hot:v1（检索缓存主动失效）
+  R-)N: Publish resource.audited<br/>{resource_id, title, owner_id, status, action, reason}
+  R-->>A: 审核结果（approved）
+  N--)NF: 队列组订阅 notification-workers<br/>回调 handleAuditEvent（多副本不重复消费）
+  NF->>DB: INSERT notification（owner_id 为接收人）
+  T->>G: GET /api/v1/notifications（携带 JWT）
+  G->>NF: 转发（透传 Authorization，服务独立解析 JWT 校验账号状态）
+  NF->>DB: 查询该用户站内信
+  NF-->>T: 审核通过 / 驳回原因通知，未读数 +1

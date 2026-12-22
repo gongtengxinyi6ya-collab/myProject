@@ -1,0 +1,17 @@
+# 构建产物与运行时数据（可由脚本/容器重新生成）
+/bin/
+/web/dist/
+/web/node_modules/
+/data/
+/logs/
+/dist/
+/deploy/artifacts/minio
+/deploy/artifacts/nats-server
+
+# 报告 HTML/PDF 由 doc/build-report.py、doc/print-report.mjs 从 Markdown 生成
+/doc/设计报告.html
+/doc/设计报告.pdf
+
+# 本地临时文件
+*.log
+.DS_Store

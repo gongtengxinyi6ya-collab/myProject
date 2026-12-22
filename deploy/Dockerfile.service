@@ -1,0 +1,10 @@
+# 通用 Go 微服务镜像（静态二进制 + busybox 极小底镜像，构建前需嵌入时区数据）
+# 构建命令（deploy/build-images.sh 会自动执行）：
+#   CGO_ENABLED=0 go build -tags timetzdata -trimpath -ldflags="-s -w" -o bin/<服务名> ./services/<服务名>
+FROM harbor.dev.lan/os/busybox:latest
+
+ARG SERVICE=auth
+COPY bin/${SERVICE} /app/server
+ENV TZ=Asia/Shanghai
+EXPOSE 8080
+ENTRYPOINT ["/app/server"]

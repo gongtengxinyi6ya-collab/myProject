@@ -1,0 +1,13 @@
+# 前端 Web 镜像（Nginx 托管 web/dist 静态资源，并反向代理 /api -> 网关）
+# 构建前由 deploy/build-images.sh 执行 npm run build 生成 web/dist
+FROM harbor.dev.lan/actions/nginx:latest
+
+# 默认上游网关地址，可在运行期通过环境变量 GATEWAY_UPSTREAM 覆盖
+# （nginx 官方 entrypoint 会对 /etc/nginx/templates/*.template 执行 envsubst）
+ENV GATEWAY_UPSTREAM=http://gateway:8080
+
+COPY web/dist /usr/share/nginx/html
+COPY deploy/nginx/default.conf.template /etc/nginx/templates/default.conf.template
+
+EXPOSE 80
+HEALTHCHECK --interval=30s --timeout=3s --retries=3 CMD curl -fsS -o /dev/null http://127.0.0.1/healthz || exit 1

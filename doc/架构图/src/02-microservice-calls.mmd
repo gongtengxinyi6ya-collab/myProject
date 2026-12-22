@@ -1,0 +1,47 @@
+flowchart LR
+  subgraph C["客户端"]
+    Browser["浏览器 SPA<br/>Vue3 + Element Plus + Pinia"]
+  end
+
+  subgraph ACC["接入层"]
+    Web["web（Nginx）<br/>静态资源 + /api 反向代理"]
+    GW["gateway<br/>前缀路由 · JWT 校验 · 分布式限流（Redis，回退本地）"]
+  end
+
+  subgraph SVC["微服务（REST / JSON，K8s Service 发现）"]
+    Auth["auth :8081"]
+    Res["resource :8082"]
+    Search["search :8083"]
+    Noti["notification :8084"]
+  end
+
+  subgraph DATA["中间件"]
+    MySQL[("MySQL<br/>educloud 库")]
+    Redis[("Redis 7<br/>限流计数 · 检索缓存 · 账号状态缓存")]
+    Minio[("MinIO<br/>educloud 桶")]
+    Nats["NATS<br/>resource.audited"]
+  end
+
+  Browser -->|"GET / 静态页面"| Web
+  Browser -->|"GET/POST /api/v1/*"| Web
+  Web -->|"proxy_pass"| GW
+
+  GW -->|"/api/v1/auth/**<br/>/api/v1/admin/users/**"| Auth
+  GW -->|"/api/v1/resources/**<br/>/api/v1/my/**<br/>/api/v1/admin/resources/**<br/>/api/v1/admin/stats · audits"| Res
+  GW -->|"/api/v1/search/**"| Search
+  GW -->|"/api/v1/notifications/**"| Noti
+
+  Auth --> MySQL
+  Res --> MySQL
+  Search --> MySQL
+  Noti --> MySQL
+  GW -->|"INCR 限流计数"| Redis
+  Search -->|"分面/热门缓存"| Redis
+  Auth -->|"账号状态刷新"| Redis
+  Res -.->|"主动失效检索缓存"| Redis
+  Auth & Res & Search & Noti -.->|"账号状态缓存"| Redis
+  Res -->|"共享对象存储"| Minio
+  Res -.->|"Publish：审核结果"| Nats
+  Nats -.->|"Subscribe：写站内信"| Noti
+
+  Browser -.->|"预签名 URL 直传/直下 :30900"| Minio

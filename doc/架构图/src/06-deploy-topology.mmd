@@ -1,0 +1,53 @@
+flowchart TB
+  USER["用户浏览器<br/>http://&lt;虚拟机IP&gt;:30080"]
+  HARBOR["Harbor harbor.dev.lan<br/>拉取 mysql / redis / metrics-server"]
+  BUNDLE["离线部署包 dist/bundle<br/>images/*.tar · k8s/ · scripts/"]
+
+  subgraph VM["单台 Linux 虚拟机（建议 4 核 / 8 GB / 40 GB）"]
+    subgraph K3S["单节点 k3s（内置 Traefik Ingress、local-path、ServiceLB）"]
+      subgraph SYSN["Namespace: kube-system"]
+        MS["metrics-server<br/>--kubelet-insecure-tls"]
+        TRAEFIK["Traefik Ingress<br/>educloud.local"]
+      end
+      subgraph NS["Namespace: educloud"]
+        subgraph FEG["前端接入"]
+          WEBS["Service web（NodePort 30080）"]
+          WEBD["Deployment web ×2<br/>Nginx 静态 + /api 反代"]
+          ING["Ingress educloud-web"]
+        end
+        subgraph APPG["业务微服务（各 2 副本起 · 滚动更新 · 反亲和 · 探针）"]
+          GWD["gateway ×2~6 + HPA + PDB"]
+          AUTHD["auth ×2~5 + HPA"]
+          RESD["resource ×2~6 + HPA"]
+          SEARCHD["search ×2~6 + HPA"]
+          NOTID["notification ×2~4 + HPA"]
+        end
+        subgraph MWG["中间件（StatefulSet / Deployment · local-path PVC）"]
+          MYSQLS[("mysql-0 · PVC 5Gi")]
+          REDISS[("redis-0 · PVC 1Gi<br/>限流 · 检索缓存 · 账号状态缓存")]
+          MINIOS[("minio-0 · PVC 10Gi")]
+          MEXT["Service minio-external<br/>NodePort 30900"]
+          NATSD["nats ×1"]
+        end
+      end
+    end
+    STORE["/var/lib/rancher/k3s/storage<br/>PVC 持久化数据"]
+  end
+
+  USER -->|"页面与 API"| WEBS
+  WEBS --> WEBD
+  WEBD -->|"http://gateway:8080"| GWD
+  GWD --> AUTHD & RESD & SEARCHD & NOTID
+  AUTHD & RESD & SEARCHD & NOTID --> MYSQLS
+  GWD & AUTHD & RESD & SEARCHD & NOTID --> REDISS
+  RESD --> MINIOS
+  RESD -.-> NATSD
+  NATSD -.-> NOTID
+  USER -.->|"预签名直传/直下 :30900"| MEXT
+  MEXT --> MINIOS
+  TRAEFIK --> ING --> WEBS
+  MS -.->|"CPU 指标"| GWD
+  MS -.-> AUTHD & RESD & SEARCHD & NOTID
+  MYSQLS & REDISS & MINIOS --> STORE
+  HARBOR -.->|"拉取基础镜像"| K3S
+  BUNDLE -.->|"导入自建镜像"| K3S

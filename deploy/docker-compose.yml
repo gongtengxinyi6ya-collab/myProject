@@ -1,0 +1,196 @@
+# EduCloud 全容器化编排（单机 / 开发 / 演示）
+# 启动：docker compose -f deploy/docker-compose.yml up -d
+# 访问：Web http://127.0.0.1:8088  API http://127.0.0.1:8080/api/v1
+#
+# 说明：所有镜像均有配套 Dockerfile（deploy/Dockerfile.*），可用 bash deploy/build-images.sh 一并构建。
+# mysql/redis 来自内部 Harbor；服务镜像默认使用本地构建的 educloud/<name>:latest，
+# 部署到外部虚拟机时可设置 IMAGE_PREFIX=harbor.dev.lan/<项目> 等覆盖后重新 build/push。
+name: educloud
+
+x-service-env: &svc-env
+  TZ: Asia/Shanghai
+  JWT_SECRET: educloud-dev-secret
+  # Redis：分布式限流、检索缓存（分面/热门）、账号状态缓存；不可用时自动回退
+  REDIS_ADDR: redis:6379
+  CACHE_TTL_SECONDS: "60"
+
+x-service-base: &svc-base
+  restart: unless-stopped
+  networks: [educloud-net]
+
+services:
+  mysql:
+    image: ${MYSQL_IMAGE:-harbor.dev.lan/docker.io/mysql:8.0.33}
+    container_name: educloud-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: educloud123
+      MYSQL_DATABASE: educloud
+      TZ: Asia/Shanghai
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    networks: [educloud-net]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-peducloud123"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  redis:
+    image: ${REDIS_IMAGE:-harbor.dev.lan/redis/redis:7}
+    container_name: educloud-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: ["redis-server", "--appendonly", "yes"]
+    networks: [educloud-net]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  minio:
+    image: ${IMAGE_PREFIX:-educloud}/minio:${TAG:-latest}
+    container_name: educloud-minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+      TZ: Asia/Shanghai
+    command: ["server", "/data", "--address", ":9000", "--console-address", ":9001"]
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    networks: [educloud-net]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  nats:
+    image: ${IMAGE_PREFIX:-educloud}/nats:${TAG:-latest}
+    container_name: educloud-nats
+    restart: unless-stopped
+    command: ["-p", "4222", "-m", "8222"]
+    ports:
+      - "4222:4222"
+    networks: [educloud-net]
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "4222"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  auth:
+    <<: *svc-base
+    image: ${IMAGE_PREFIX:-educloud}/auth:${TAG:-latest}
+    container_name: educloud-auth
+    environment:
+      <<: *svc-env
+      PORT: "8081"
+      MYSQL_DSN: root:educloud123@tcp(mysql:3306)/educloud?charset=utf8mb4&parseTime=True&loc=Local
+    expose: ["8081"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  resource:
+    <<: *svc-base
+    image: ${IMAGE_PREFIX:-educloud}/resource:${TAG:-latest}
+    container_name: educloud-resource
+    environment:
+      <<: *svc-env
+      PORT: "8082"
+      MYSQL_DSN: root:educloud123@tcp(mysql:3306)/educloud?charset=utf8mb4&parseTime=True&loc=Local
+      MINIO_ENDPOINT: minio:9000
+      # 浏览器直传/直下的地址：外部访问时改为虚拟机 IP 或对外域名
+      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-127.0.0.1:9000}
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_BUCKET: educloud
+      NATS_URL: nats://nats:4222
+    expose: ["8082"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      nats:
+        condition: service_started
+
+  search:
+    <<: *svc-base
+    image: ${IMAGE_PREFIX:-educloud}/search:${TAG:-latest}
+    container_name: educloud-search
+    environment:
+      <<: *svc-env
+      PORT: "8083"
+      MYSQL_DSN: root:educloud123@tcp(mysql:3306)/educloud?charset=utf8mb4&parseTime=True&loc=Local
+    expose: ["8083"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  notification:
+    <<: *svc-base
+    image: ${IMAGE_PREFIX:-educloud}/notification:${TAG:-latest}
+    container_name: educloud-notification
+    environment:
+      <<: *svc-env
+      PORT: "8084"
+      MYSQL_DSN: root:educloud123@tcp(mysql:3306)/educloud?charset=utf8mb4&parseTime=True&loc=Local
+      NATS_URL: nats://nats:4222
+    expose: ["8084"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      nats:
+        condition: service_started
+
+  gateway:
+    <<: *svc-base
+    image: ${IMAGE_PREFIX:-educloud}/gateway:${TAG:-latest}
+    container_name: educloud-gateway
+    environment:
+      <<: *svc-env
+      PORT: "8080"
+      AUTH_SERVICE_URL: http://auth:8081
+      RESOURCE_SERVICE_URL: http://resource:8082
+      SEARCH_SERVICE_URL: http://search:8083
+      NOTIFICATION_SERVICE_URL: http://notification:8084
+    ports:
+      - "8080:8080"
+    depends_on:
+      - auth
+      - resource
+      - search
+      - notification
+
+  web:
+    <<: *svc-base
+    image: ${IMAGE_PREFIX:-educloud}/web:${TAG:-latest}
+    container_name: educloud-web
+    environment:
+      GATEWAY_UPSTREAM: http://gateway:8080
+    ports:
+      - "8088:80"
+    depends_on:
+      - gateway
+
+networks:
+  educloud-net:
+    driver: bridge
+
+volumes:
+  mysql-data:
+  redis-data:
+  minio-data:

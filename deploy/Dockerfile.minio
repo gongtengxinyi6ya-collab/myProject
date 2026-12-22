@@ -1,0 +1,9 @@
+# MinIO 对象存储镜像（静态二进制 + busybox，Harbor 无官方 MinIO 镜像）
+# 构建前由 deploy/build-images.sh 将静态 minio 复制到 deploy/artifacts/minio
+FROM harbor.dev.lan/os/busybox:latest
+
+COPY deploy/artifacts/minio /usr/bin/minio
+EXPOSE 9000 9001
+VOLUME ["/data"]
+ENTRYPOINT ["/usr/bin/minio"]
+CMD ["server", "/data", "--address", ":9000", "--console-address", ":9001"]

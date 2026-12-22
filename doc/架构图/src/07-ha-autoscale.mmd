@@ -1,0 +1,24 @@
+flowchart TB
+  subgraph HA["高可用设计（单虚拟机约束下的落地）"]
+    direction TB
+    H1["多副本部署<br/>gateway/auth/resource/search/notification/web 各 2 副本"]
+    H2["健康探针<br/>startupProbe / readinessProbe / livenessProbe<br/>startup/liveness 用 /healthz · readiness 用 /readyz（检查 MySQL/对象存储；网关另报 Redis 状态但不因 Redis 摘流）"]
+    H3["零中断滚动更新<br/>RollingUpdate maxSurge=1 · maxUnavailable=0<br/>preStop 等待 + SIGTERM 优雅停机"]
+    H4["故障自愈<br/>Pod 异常退出 → Deployment/StatefulSet 自动重建"]
+    H5["Pod 反亲和<br/>preferred podAntiAffinity（单节点退化为同节点，多节点自动分散）"]
+    H6["入口与业务保护<br/>Service 负载均衡 · gateway PDB minAvailable=1<br/>网关限流 200 req/s/IP（Redis 分布式计数，多副本共享；故障回退本地 + 熔断）"]
+    H1 --> H2 --> H3 --> H4
+    H5 -.-> H1
+    H6 -.-> H1
+  end
+
+  subgraph ESC["弹性伸缩闭环（HPA v2 · CPU 利用率）"]
+    direction TB
+    LOAD["突发访问 / k6 压测流量"] --> METRICS["metrics-server 采集各 Pod CPU 使用率"]
+    METRICS --> HPA["HPA 控制器<br/>当前利用率 vs 目标利用率"]
+    HPA -->|"超过目标阈值"| UP["扩容<br/>稳定窗口 15s · 每 30s 最多翻倍"]
+    HPA -->|"低于目标阈值"| DOWN["缩容<br/>稳定窗口 120s · 每 30s 最多缩 50%"]
+    UP --> PODS["Deployment replicas 变化<br/>gateway 2~6 · auth 2~5 · resource 2~6<br/>search 2~6 · notification 2~4"]
+    DOWN --> PODS
+    PODS -.->|"承载能力变化"| METRICS
+  end

@@ -1,0 +1,8 @@
+# NATS 消息队列镜像（静态二进制 + busybox，Harbor 无官方 NATS 镜像）
+# 构建前由 deploy/build-images.sh 将静态 nats-server 复制到 deploy/artifacts/nats-server
+FROM harbor.dev.lan/os/busybox:latest
+
+COPY deploy/artifacts/nats-server /usr/bin/nats-server
+EXPOSE 4222 8222
+ENTRYPOINT ["/usr/bin/nats-server"]
+CMD ["-p", "4222", "-m", "8222"]

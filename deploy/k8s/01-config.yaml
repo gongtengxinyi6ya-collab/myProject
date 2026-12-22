@@ -1,0 +1,42 @@
+# 非敏感配置
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: educloud-config
+  namespace: educloud
+  labels:
+    app.kubernetes.io/part-of: educloud
+data:
+  TZ: "Asia/Shanghai"
+  AUTH_SERVICE_URL: "http://auth:8081"
+  RESOURCE_SERVICE_URL: "http://resource:8082"
+  SEARCH_SERVICE_URL: "http://search:8083"
+  NOTIFICATION_SERVICE_URL: "http://notification:8084"
+  # 集群内部访问 MinIO
+  MINIO_ENDPOINT: "minio:9000"
+  # 浏览器预签名直传/直下地址：改为虚拟机 IP 或对外域名（k3s 部署脚本会用节点 IP 自动 patch）
+  MINIO_PUBLIC_ENDPOINT: "127.0.0.1:30900"
+  MINIO_BUCKET: "educloud"
+  NATS_URL: "nats://nats:4222"
+  # Redis：分布式限流（网关多副本共享计数）、检索缓存（分面/热门）、账号状态缓存；不可用时自动回退
+  REDIS_ADDR: "redis:6379"
+  CACHE_TTL_SECONDS: "60"
+  # 网关信任的反向代理网段（逗号分隔 CIDR）：仅来自这些网段的请求才采信 X-Real-IP / X-Forwarded-For
+  # 集群内为 Pod/Service 与节点网段，默认值即可；若通过宿主端口直连网关，可收紧为 ingress/web Pod 网段
+  TRUSTED_PROXIES: "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+---
+# 敏感配置（演示环境；生产应改用 Secret 管理工具/外部密钥服务）
+apiVersion: v1
+kind: Secret
+metadata:
+  name: educloud-secret
+  namespace: educloud
+  labels:
+    app.kubernetes.io/part-of: educloud
+type: Opaque
+stringData:
+  JWT_SECRET: "educloud-prod-change-me"
+  MYSQL_ROOT_PASSWORD: "educloud123"
+  MYSQL_DSN: "root:educloud123@tcp(mysql:3306)/educloud?charset=utf8mb4&parseTime=True&loc=Local"
+  MINIO_ACCESS_KEY: "minioadmin"
+  MINIO_SECRET_KEY: "minioadmin"

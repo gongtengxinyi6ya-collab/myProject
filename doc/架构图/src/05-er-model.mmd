@@ -1,0 +1,73 @@
+erDiagram
+  USER ||--o{ RESOURCE : "上传 (owner_id)"
+  USER ||--o{ FAVORITE : "收藏"
+  USER ||--o{ COMMENT : "发表"
+  USER ||--o{ NOTIFICATION : "接收"
+  USER ||--o{ AUDIT_LOG : "审核 (admin_id)"
+  RESOURCE ||--o{ FAVORITE : "被收藏"
+  RESOURCE ||--o{ COMMENT : "被评论"
+  RESOURCE ||--o{ AUDIT_LOG : "审核记录"
+
+  USER {
+    uint id PK
+    string username UK "唯一，3-32 位"
+    string password_hash "bcrypt"
+    string nickname
+    string role "student / teacher / admin"
+    string school
+    string status "active / disabled"
+    datetime created_at
+  }
+  RESOURCE {
+    uint id PK
+    string title "资源标题"
+    text description
+    string type "courseware / video / audio / document / other"
+    string subject "学科"
+    string grade "学段"
+    string tags "英文逗号分隔"
+    uint owner_id FK "上传者 user.id"
+    string owner_name "冗余用户名"
+    string status "pending / approved / rejected / offline"
+    string object_key "MinIO 对象键"
+    string cover_key
+    string file_name
+    int64 file_size
+    string format
+    int duration
+    int download_count
+    int view_count
+    datetime created_at
+    datetime updated_at
+  }
+  FAVORITE {
+    uint id PK
+    uint user_id FK "联合唯一 (user_id, resource_id)"
+    uint resource_id FK
+    datetime created_at
+  }
+  COMMENT {
+    uint id PK
+    uint resource_id FK
+    uint user_id FK
+    string username "冗余用户名"
+    text content
+    datetime created_at
+  }
+  NOTIFICATION {
+    uint id PK
+    uint user_id FK "接收人"
+    string title
+    text content
+    string type "audit 等"
+    bool read "已读标记"
+    datetime created_at
+  }
+  AUDIT_LOG {
+    uint id PK
+    uint resource_id FK
+    uint admin_id FK
+    string action "approve / reject / offline"
+    string reason "审核意见"
+    datetime created_at
+  }

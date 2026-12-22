@@ -1,0 +1,24 @@
+sequenceDiagram
+  autonumber
+  actor T as 教师（浏览器 SPA）
+  participant W as web（Nginx）
+  participant G as gateway
+  participant R as resource
+  participant M as MinIO
+  participant DB as MySQL
+
+  T->>W: POST /api/v1/resources/upload-url<br/>{file_name, file_type, file_size}
+  W->>G: 反向代理 /api
+  G->>G: 校验 JWT（HS256/iss）+ 生成/透传 X-Trace-Id
+  G->>R: 转发请求（透传 Authorization 与 X-Trace-Id）
+  R->>R: 校验 JWT（账号状态/token 版本）<br/>校验扩展名与文件大小（≤512MB）<br/>生成 object_key = resources/YYYYMM/{uuid}{ext}
+  R->>M: 预签名 PresignedPutObject（15 分钟有效）
+  R-->>T: {object_key, upload_url, method: PUT}
+  T->>M: PUT 文件（直传对象存储，不经网关与业务服务）
+  M-->>T: 200 OK
+  T->>W: POST /api/v1/resources<br/>{title, type, subject, grade, tags, object_key, file_size...}
+  W->>G: 反向代理
+  G->>R: 透传 Authorization 与 X-Trace-Id
+  R->>M: StatObject 校验对象存在且与 file_size 一致
+  R->>DB: INSERT resource（status = pending）
+  R-->>T: 返回资源 ID（待审核，公开列表不可见）

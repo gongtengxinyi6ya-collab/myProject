@@ -1,0 +1,63 @@
+flowchart TB
+  subgraph L1["① 用户层（客户端）"]
+    direction LR
+    U1["学生 · Web 端"]
+    U2["教师 · Web 端"]
+    U3["管理员 · 管理后台"]
+  end
+
+  subgraph L2["② 接入层（容器化 · 多副本）"]
+    direction LR
+    WEB["web（Nginx）×2<br/>静态资源 + /api 反向代理<br/>NodePort :30080 / Traefik Ingress"]
+    GW["gateway ×2（HPA 2~6）<br/>统一路由 · JWT 校验 · 分布式限流 200 req/s/IP（Redis 计数，回退本地）<br/>TraceId 透传 · 502 统一 · PDB"]
+  end
+
+  subgraph L3["③ 微服务层（K8s Deployment · 多副本 · HPA · 探针）"]
+    direction LR
+    AUTH["auth ×2（2~5）<br/>注册登录 · 角色 · JWT 签发（HS256/iss/ver）<br/>账号状态变更即时刷新缓存"]
+    RES["resource ×2（2~6）<br/>资源 · 收藏 · 评论 · 审核（状态机）· 统计<br/>审核/编辑/删除后主动失效检索缓存"]
+    SEARCH["search ×2（2~6）<br/>关键字/分面检索 · 热门排行<br/>分面/热门走 Redis 缓存（TTL 60s）"]
+    NOTI["notification ×2（2~4）<br/>站内信 · 未读计数（队列组订阅去重）"]
+  end
+
+  subgraph L4["④ 中间件与数据层（StatefulSet · local-path PVC）"]
+    direction LR
+    MYSQL[("MySQL 8.0.33<br/>PVC 5Gi")]
+    REDIS[("Redis 7 · PVC 1Gi<br/>分布式限流 · 检索缓存 · 账号状态缓存<br/>fail-open + 熔断冷却")]
+    MINIO[("MinIO 对象存储（S3 兼容）<br/>PVC 10Gi · NodePort :30900")]
+    NATS["NATS 消息队列<br/>主题 resource.audited"]
+  end
+
+  subgraph L5["⑤ 云基础设施层（单台 Linux 虚拟机 + 单节点 k3s）"]
+    direction LR
+    K3S["k3s 控制面<br/>apiserver / scheduler / etcd"]
+    NODE["Kubelet + containerd<br/>CNI · kube-proxy"]
+    LP["local-path 动态存储"]
+    MS["metrics-server<br/>HPA 指标源"]
+  end
+
+  subgraph L6["⑥ 运维与测试层"]
+    direction LR
+    OBS["metrics-server（已部署）<br/>Prometheus / Grafana（规划）"]
+    TEST["k6 / hey / vegeta 压测<br/>smoke-test.sh 冒烟 51 项"]
+  end
+
+  U1 & U2 & U3 --> WEB
+  WEB -->|"/api/v1/* 反向代理"| GW
+  GW --> AUTH & RES & SEARCH & NOTI
+  AUTH & RES & SEARCH & NOTI --> MYSQL
+  GW -->|"限流计数（Lua）"| REDIS
+  SEARCH -->|"分面/热门缓存"| REDIS
+  AUTH -->|"状态变更刷新"| REDIS
+  RES -.->|"主动失效"| REDIS
+  RES -->|"预签名 URL / 元数据"| MINIO
+  RES -.->|"Publish 审核事件"| NATS
+  NATS -.->|"Subscribe"| NOTI
+  U1 & U2 -.->|"预签名直传/直下（不经网关）"| MINIO
+
+  classDef data fill:#fff4e6,stroke:#e08a1e,color:#1f2937
+  class MYSQL,REDIS,MINIO,NATS data
+  classDef client fill:#e8f1ff,stroke:#2f6feb,color:#1f2937
+  class U1,U2,U3 client
+  classDef infra fill:#f3f6fb,stroke:#64748b,color:#1f2937
+  class K3S,NODE,LP,MS infra
